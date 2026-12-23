@@ -1,17 +1,17 @@
 /*
  * Apple TV Home for Lampa
- * Version: 0.1.0 (prototype)
+ * Version: 0.1.1 (startup home)
  * Target: Lampa 3.x plugin API
  *
- * This plugin adds a separate Apple TV-inspired home screen. It does not
- * replace Lampa's built-in screens or alter playback/source plugins.
+ * This plugin opens an Apple TV-inspired home screen automatically after
+ * Lampa is ready. Built-in screens and playback/source plugins remain intact.
  */
 (function () {
     'use strict';
 
     var PLUGIN_ID = 'lampa_apple_tv_home';
     var COMPONENT_ID = 'lampa_apple_tv_home_screen';
-    var VERSION = '0.1.0';
+    var VERSION = '0.1.1';
     var STYLE_ID = 'lampa-apple-tv-home-style';
     var initialized = false;
 
@@ -581,6 +581,20 @@
         } catch (e) {
             log('Menu button registration failed:', e);
         }
+
+        // Open the custom home automatically after Lampa finishes initializing.
+        // Activity.push() is the supported public navigation API. The native
+        // Lampa home remains underneath and can be reached with the Back button.
+        setTimeout(function () {
+            try {
+                var current = Lampa.Activity.active();
+                if (current && current.component === COMPONENT_ID) return;
+                log('Opening Apple TV Home automatically');
+                openHome();
+            } catch (e) {
+                log('Automatic home opening failed:', e);
+            }
+        }, 650);
 
         log('Initialized', VERSION, 'Lampa digital version:', version || 'unknown');
     }
