@@ -1,6 +1,6 @@
 /*
  * Apple TV Home for Lampa
- * Version: 0.1.1 (startup home)
+ * Version: 0.1.2 (strict card routing)
  * Target: Lampa 3.x plugin API
  *
  * This plugin opens an Apple TV-inspired home screen automatically after
@@ -11,7 +11,7 @@
 
     var PLUGIN_ID = 'lampa_apple_tv_home';
     var COMPONENT_ID = 'lampa_apple_tv_home_screen';
-    var VERSION = '0.1.1';
+    var VERSION = '0.1.2';
     var STYLE_ID = 'lampa-apple-tv-home-style';
     var initialized = false;
 
@@ -37,10 +37,37 @@
         return card && (card.title || card.name || card.original_title || card.original_name) || 'Без названия';
     }
 
-    function typeOf(card) {
-        if (card && card.media_type) return card.media_type;
-        if (card && card.method) return card.method;
-        return card && card.name && !card.title ? 'tv' : 'movie';
+    // Resolve movie/tv only from an explicit type or TMDB's characteristic fields.
+    // Do not blindly trust arbitrary `method` values stored by third-party sources.
+    function typeOf(card, expectedType) {
+        if (expectedType === 'movie' || expectedType === 'tv') return expectedType;
+        if (!card) return '';
+
+        if (card.media_type === 'movie' || card.media_type === 'tv') return card.media_type;
+        if (card.method === 'movie' || card.method === 'tv') return card.method;
+
+        if (card.first_air_date || card.original_name || (card.name && !card.title)) return 'tv';
+        if (card.release_date || card.original_title || card.title) return 'movie';
+
+        return '';
+    }
+
+    function normalizeCard(card, expectedType, fromTmdb) {
+        if (!card || card.id === undefined || card.id === null || String(card.id).trim() === '') return null;
+
+        var method = typeOf(card, expectedType);
+        if (method !== 'movie' && method !== 'tv') return null;
+
+        var source = fromTmdb ? 'tmdb' : card.source;
+        // Saved history/favorites may contain IDs from third-party catalogs.
+        // Without a source marker, it is unsafe to reinterpret such an ID as TMDB.
+        if (!source || typeof source !== 'string') return null;
+
+        var normalized = Object.assign({}, card);
+        normalized.media_type = method;
+        normalized.__atv_method = method;
+        normalized.source = source;
+        return normalized;
     }
 
     function yearOf(card) {
@@ -59,20 +86,38 @@
     }
 
     function openCard(card) {
-        if (!card || !card.id) {
-            Lampa.Noty.show('Не удалось открыть карточку: нет ID');
+        if (!card || card.id === undefined || card.id === null || String(card.id).trim() === '') {
+            Lampa.Noty.show('Не удалось открыть карточку: отсутствует ID');
             return;
         }
 
-        var method = typeOf(card);
+        var method = typeOf(card, card.__atv_method);
+        var source = card.source;
+        var sources = Lampa.Api && Lampa.Api.sources;
+
+        if (method !== 'movie' && method !== 'tv') {
+            Lampa.Noty.show('Не удалось определить тип фильма/сериала. Карточка пропущена.');
+            log('Skipped card with unknown media type:', titleOf(card), card.id, card);
+            return;
+        }
+        if (!source || !sources || !sources[source] || typeof sources[source].full !== 'function') {
+            Lampa.Noty.show('Источник карточки не определён. Чтобы не открыть другой фильм, карточка пропущена.');
+            log('Skipped card with unknown source:', titleOf(card), card.id, source, card);
+            return;
+        }
+
+        var id = String(card.id);
+        log('Opening card:', { title: titleOf(card), id: id, method: method, source: source });
+
         Lampa.Activity.push({
             url: '',
             title: titleOf(card),
             component: 'full',
-            id: card.id,
+            id: id,
             method: method,
-            source: card.source || 'tmdb',
-            card: card
+            source: source,
+            card: card,
+            movie: card
         });
     }
 
@@ -104,7 +149,7 @@
         }
     }
 
-    function fetchTmdb(path) {
+    function fetchTmdb(path, expectedType) {
         return new Promise(function (resolve) {
             var settled = false;
             var timer = setTimeout(function () {
@@ -119,7 +164,9 @@
                 settled = true;
                 clearTimeout(timer);
                 var rows = value && Array.isArray(value.results) ? value.results : [];
-                resolve(rows);
+                resolve(rows.map(function (card) {
+                    return normalizeCard(card, expectedType, true);
+                }).filter(Boolean));
             }
 
             try {
@@ -147,7 +194,10 @@
                 if (settled) return;
                 settled = true;
                 clearTimeout(timer);
-                resolve(data && Array.isArray(data.results) ? data.results : []);
+                var rows = data && Array.isArray(data.results) ? data.results : [];
+                resolve(rows.map(function (card) {
+                    return normalizeCard(card, null, false);
+                }).filter(Boolean));
             }
 
             try {
@@ -458,8 +508,8 @@
             loaded = true;
             Promise.all([
                 fetchTmdb('trending/all/week'),
-                fetchTmdb('movie/popular'),
-                fetchTmdb('tv/popular'),
+                fetchTmdb('movie/popular', 'movie'),
+                fetchTmdb('tv/popular', 'tv'),
                 fetchFavorite('history'),
                 fetchFavorite('book')
             ]).then(function (result) {
